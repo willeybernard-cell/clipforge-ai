@@ -22,6 +22,7 @@ import {
   Zap,
 } from "lucide-react";
 import { useRef, useState } from "react";
+import ClipStyleSelector from "@/components/clip-style-selector";
 
 const projects = [
   {
@@ -203,6 +204,8 @@ export default function HomePage() {
             </div>
             {notice && <p role="status" className="mt-4 rounded-lg border border-violet-400/15 bg-violet-400/[0.07] px-3 py-2 text-xs text-violet-200">{notice}</p>}
           </section>
+
+          <ClipStyleSelector />
 
           <section className="mb-8 grid gap-3 sm:grid-cols-3">
             <div className="rounded-xl border border-white/[0.07] bg-white/[0.025] p-4">
