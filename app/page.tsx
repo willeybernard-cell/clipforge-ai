@@ -53,7 +53,57 @@ const projects = [
 export default function HomePage() {
   const [videoUrl, setVideoUrl] = useState("");
   const [notice, setNotice] = useState("");
+  const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
   const fileInput = useRef<HTMLInputElement>(null);
+
+  function uploadVideo(file: File) {
+    const allowedTypes = ["video/mp4", "video/quicktime", "video/mov", "video/webm"];
+    if (!allowedTypes.includes(file.type)) {
+      setNotice("Unsupported file type. Choose an MP4, MOV or WebM video.");
+      return;
+    }
+    if (file.size > 2 * 1024 * 1024 * 1024) {
+      setNotice("This video exceeds the 2 GB development upload limit.");
+      return;
+    }
+
+    setUploading(true);
+    setUploadProgress(0);
+    setNotice(`Preparing ${file.name} for upload...`);
+    const request = new XMLHttpRequest();
+    request.open("POST", "http://127.0.0.1:8000/api/v1/videos/upload");
+    request.upload.onprogress = (event) => {
+      if (event.lengthComputable) {
+        setUploadProgress(Math.round((event.loaded / event.total) * 100));
+      }
+    };
+    request.onload = () => {
+      setUploading(false);
+      try {
+        const result = JSON.parse(request.responseText);
+        if (request.status === 201) {
+          setUploadProgress(100);
+          setNotice(`Upload complete: ${result.filename} (${(result.size_bytes / (1024 * 1024)).toFixed(1)} MB). Video is stored and ready for the next processing milestone.`);
+        } else {
+          setNotice(result.detail || `Upload failed (HTTP ${request.status}).`);
+        }
+      } catch {
+        setNotice(`Upload failed (HTTP ${request.status}). Please try again.`);
+      }
+    };
+    request.onerror = () => {
+      setUploading(false);
+      setNotice("Could not reach the ClipForge backend. Confirm the backend is running at http://127.0.0.1:8000.");
+    };
+    request.onabort = () => {
+      setUploading(false);
+      setNotice("Upload cancelled.");
+    };
+    const data = new FormData();
+    data.append("file", file);
+    request.send(data);
+  }
 
   function handleUrlSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -67,7 +117,8 @@ export default function HomePage() {
   function handleFileChange(event: React.ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     if (!file) return;
-    setNotice(`Selected: ${file.name}. Secure upload processing is coming next.`);
+    uploadVideo(file);
+    event.target.value = "";
   }
 
   return (
@@ -132,12 +183,13 @@ export default function HomePage() {
             </div>
 
             <div className="grid gap-4 lg:grid-cols-[1.05fr_0.95fr]">
-              <button onClick={() => fileInput.current?.click()} className="drop-zone flex min-h-[190px] flex-col items-center justify-center rounded-xl px-5 py-7 text-center">
+              <button disabled={uploading} onClick={() => fileInput.current?.click()} className="drop-zone flex min-h-[190px] flex-col items-center justify-center rounded-xl px-5 py-7 text-center disabled:cursor-wait disabled:opacity-70">
                 <span className="mb-3 grid h-12 w-12 place-items-center rounded-2xl bg-violet-400/15 text-violet-300"><CloudUpload size={23} /></span>
-                <span className="text-sm font-semibold text-zinc-100">Upload your video</span>
-                <span className="mt-1.5 text-xs text-zinc-500">MP4, MOV or WEBM · Upload flow coming next</span>
-                <span className="mt-4 rounded-lg border border-white/10 bg-white/[0.04] px-3 py-2 text-[11px] font-semibold text-zinc-300">Choose a file</span>
-                <input ref={fileInput} type="file" accept="video/mp4,video/quicktime,video/webm" className="hidden" onChange={handleFileChange} />
+                <span className="text-sm font-semibold text-zinc-100">{uploading ? "Uploading your video..." : "Upload your video"}</span>
+                <span className="mt-1.5 text-xs text-zinc-500">MP4, MOV or WEBM · Maximum 2 GB</span>
+                {uploading && <div className="mt-4 w-full max-w-xs"><div className="mb-1 flex justify-between text-[10px] text-violet-200"><span>Uploading</span><span>{uploadProgress}%</span></div><div className="h-1.5 overflow-hidden rounded-full bg-white/10"><div className="h-full rounded-full bg-violet-400 transition-all" style={{ width: `${uploadProgress}%` }} /></div></div>}
+                <span className="mt-4 rounded-lg border border-white/10 bg-white/[0.04] px-3 py-2 text-[11px] font-semibold text-zinc-300">{uploading ? "Please wait..." : "Choose a file"}</span>
+                <input ref={fileInput} type="file" accept="video/mp4,video/quicktime,video/webm" className="hidden" onChange={handleFileChange} disabled={uploading} />
               </button>
 
               <div className="flex flex-col justify-center rounded-xl border border-white/[0.06] bg-black/20 p-5 sm:p-6">
