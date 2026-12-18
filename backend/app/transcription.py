@@ -1,104 +1,101 @@
 import json
-import subprocess
-import tempfile
+from functools import lru_cache
 from pathlib import Path
 
-from openai import APIError, OpenAI
+from faster_whisper import WhisperModel
 
 
 class TranscriptionError(Exception):
     """Raised when audio cannot be transcribed or saved."""
 
 
-CHUNK_SECONDS = 600
-MAX_AUDIO_BYTES = 24 * 1024 * 1024
-TRANSCRIPTION_MODEL = "whisper-1"
-
-
-def _split_audio(audio_path: Path, work_dir: Path, ffmpeg_path: str) -> list[Path]:
-    pattern = work_dir / "chunk_%03d.wav"
-    command = [
-        ffmpeg_path, "-hide_banner", "-loglevel", "error", "-y",
-        "-i", str(audio_path), "-f", "segment",
-        "-segment_time", str(CHUNK_SECONDS), "-reset_timestamps", "1",
-        "-c:a", "pcm_s16le", str(pattern),
-    ]
+@lru_cache(maxsize=2)
+def get_transcription_model(model_size: str, device: str, compute_type: str) -> WhisperModel:
+    """Load each configured model once so repeated requests do not reload it."""
     try:
-        result = subprocess.run(
-            command, capture_output=True, text=True, encoding="utf-8",
-            errors="replace", timeout=1800, check=False,
+        return WhisperModel(
+            model_size,
+            device=device,
+            compute_type=compute_type,
         )
-    except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
-        raise TranscriptionError("FFmpeg could not split the audio into API-sized chunks.") from exc
-    if result.returncode != 0:
-        raise TranscriptionError("FFmpeg failed while preparing audio chunks.")
-
-    chunks = sorted(work_dir.glob("chunk_*.wav"))
-    if not chunks:
-        raise TranscriptionError("No audio chunks were created.")
-    if any(chunk.stat().st_size > MAX_AUDIO_BYTES for chunk in chunks):
-        raise TranscriptionError("An audio chunk exceeds the safe 24 MB limit.")
-    return chunks
+    except Exception as exc:
+        raise TranscriptionError(
+            "The transcription model could not be loaded. Check the model settings and available memory."
+        ) from exc
 
 
-def transcribe_audio(audio_path: Path, output_path: Path, api_key: str, ffmpeg_path: str = "ffmpeg") -> dict:
-    """Transcribe audio with word timestamps and restore original timeline offsets."""
+def transcribe_audio(
+    audio_path: Path,
+    output_path: Path,
+    model_size: str = "base",
+    device: str = "cpu",
+    compute_type: str = "int8",
+) -> dict:
+    """Run local Whisper transcription and save word- and segment-level timestamps."""
     if not audio_path.is_file():
         raise TranscriptionError("Extracted audio file was not found.")
 
-    client = OpenAI(api_key=api_key, timeout=600.0, max_retries=2)
-    all_words, all_segments, full_text = [], [], []
-    detected_language = None
+    model = get_transcription_model(model_size, device, compute_type)
 
     try:
-        with tempfile.TemporaryDirectory(prefix="clipforge-transcribe-") as temp:
-            chunks = _split_audio(audio_path, Path(temp), ffmpeg_path)
-            for index, chunk in enumerate(chunks):
-                offset = index * CHUNK_SECONDS
-                with chunk.open("rb") as audio_file:
-                    result = client.audio.transcriptions.create(
-                        model=TRANSCRIPTION_MODEL,
-                        file=audio_file,
-                        response_format="verbose_json",
-                        timestamp_granularities=["word", "segment"],
-                    )
-                if detected_language is None:
-                    detected_language = getattr(result, "language", None)
-                if result.text:
-                    full_text.append(result.text.strip())
-                for word in getattr(result, "words", None) or []:
-                    all_words.append({
-                        "word": word.word,
-                        "start": round(float(word.start) + offset, 3),
-                        "end": round(float(word.end) + offset, 3),
-                    })
-                for segment in getattr(result, "segments", None) or []:
-                    all_segments.append({
-                        "id": len(all_segments),
-                        "start": round(float(segment.start) + offset, 3),
-                        "end": round(float(segment.end) + offset, 3),
-                        "text": segment.text,
-                    })
+        segments_generator, info = model.transcribe(
+            str(audio_path),
+            word_timestamps=True,
+            vad_filter=True,
+            condition_on_previous_text=False,
+        )
+
+        words = []
+        segments = []
+        full_text = []
+
+        # faster-whisper performs inference while this generator is consumed.
+        for segment in segments_generator:
+            segment_text = (segment.text or "").strip()
+            if segment_text:
+                full_text.append(segment_text)
+
+            segments.append({
+                "id": len(segments),
+                "start": round(float(segment.start), 3),
+                "end": round(float(segment.end), 3),
+                "text": segment_text,
+            })
+
+            for word in segment.words or []:
+                words.append({
+                    "word": word.word,
+                    "start": round(float(word.start), 3),
+                    "end": round(float(word.end), 3),
+                    "probability": round(float(word.probability), 4),
+                })
+
     except TranscriptionError:
         raise
-    except APIError as exc:
-        raise TranscriptionError(
-            "OpenAI transcription failed. Check the API key, account billing, and API availability."
-        ) from exc
     except Exception as exc:
-        raise TranscriptionError("The transcription could not be completed.") from exc
+        raise TranscriptionError(
+            "Local transcription failed. Check that the audio is valid and the computer has enough memory."
+        ) from exc
 
     transcript = {
-        "provider": "openai",
-        "model": TRANSCRIPTION_MODEL,
-        "language": detected_language,
+        "provider": "faster-whisper",
+        "model": model_size,
+        "language": getattr(info, "language", None),
+        "language_probability": getattr(info, "language_probability", None),
         "text": " ".join(full_text).strip(),
-        "words": all_words,
-        "segments": all_segments,
+        "words": words,
+        "segments": segments,
     }
+
     output_path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        output_path.write_text(json.dumps(transcript, ensure_ascii=False, indent=2), encoding="utf-8")
+        output_path.write_text(
+            json.dumps(transcript, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
     except OSError as exc:
-        raise TranscriptionError("The transcript could not be saved to local storage.") from exc
+        raise TranscriptionError(
+            "The transcript could not be saved to local storage."
+        ) from exc
+
     return transcript
