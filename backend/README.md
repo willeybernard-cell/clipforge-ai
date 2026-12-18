@@ -4,28 +4,21 @@ FastAPI service for local development.
 
 ## Requirements
 
-- Python 3.11+
+- Python 3.10–3.12 recommended for the current faster-whisper dependency stack
 - FFmpeg installed and available on PATH
-- OpenAI API key with API billing enabled
 - pip
+
+The transcription engine is faster-whisper, an open-source implementation that runs locally. No OpenAI API key or per-minute transcription subscription is required. The first transcription downloads the selected model, so an internet connection and disk space are needed initially.
 
 ## Run locally on Windows
 
 From the repository root:
 
 ```cmd
-backend\.venv\Scripts\activate
-pip install -r backend\requirements.txt
+backend\\.venv\\Scripts\\activate
+pip install -r backend\\requirements.txt
 copy .env.example .env
 ```
-
-Add your key to the root `.env` file:
-
-```env
-OPENAI_API_KEY=your_api_key_here
-```
-
-Keep this key on the backend only. Never commit `.env` or expose the key in frontend code.
 
 Start the API:
 
@@ -45,11 +38,15 @@ Interactive API docs: http://localhost:8000/docs
 
 The transcription response includes full text, word-level timestamps, segment timestamps, detected language, and provider/model metadata. Transcript JSON is stored under `uploads/transcripts`.
 
-## OpenAI timestamp model note
+## Transcription configuration
 
-OpenAI currently provides word-level timestamps through `whisper-1` with `verbose_json` and `timestamp_granularities=["word","segment"]`. OpenAI has announced that this legacy model is scheduled to shut down on February 26, 2027. The provider is isolated in `app/transcription.py` so it can be replaced before that date. Revalidate timestamp support and migration behavior before production launch.
+Settings are read from the root `.env` file:
 
-OpenAI's transcription upload limit is 25 MB. ClipForge splits extracted mono 16 kHz WAV audio into ten-minute chunks, transcribes each, and offsets timestamps back to the original video timeline.
+- `CLIPFORGE_TRANSCRIPTION_MODEL=base`: model size. `base` is a lighter starting point; `small` may improve accuracy but uses more memory and processing time.
+- `CLIPFORGE_TRANSCRIPTION_DEVICE=cpu`: use CPU by default. Set to `cuda` only when a compatible NVIDIA CUDA environment is installed.
+- `CLIPFORGE_TRANSCRIPTION_COMPUTE_TYPE=int8`: efficient CPU inference.
+
+The model is downloaded automatically on first use and cached by the application process. Transcription runs on the computer hosting this API. The software is free, but cloud hosting, electricity, and internet data may still cost money.
 
 ## Development limitations
 
