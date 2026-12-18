@@ -30,7 +30,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title=settings.app_name,
-    version="0.3.0",
+    version="0.4.0",
     description="API foundation for the ClipForge AI video platform.",
     lifespan=lifespan,
 )
@@ -46,7 +46,7 @@ app.add_middleware(
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "service": "clipforge-api", "version": "0.3.0"}
+    return {"status": "ok", "service": "clipforge-api", "version": "0.4.0"}
 
 
 def valid_video_signature(extension: str, header: bytes) -> bool:
@@ -143,24 +143,24 @@ async def analyze_uploaded_video(video_id: str):
 @app.post("/api/v1/videos/{video_id}/transcribe")
 def transcribe_uploaded_video(video_id: str):
     """Transcribe extracted audio and persist word/segment timestamps."""
-    if not settings.openai_api_key:
-        raise HTTPException(status_code=503, detail="OpenAI is not configured. Set OPENAI_API_KEY in the backend environment.")
     audio_path = settings.storage_dir / "audio" / f"{video_id}.wav"
     if not audio_path.is_file():
         raise HTTPException(status_code=409, detail="Audio has not been extracted. Run the analyze endpoint first.")
     transcript_path = settings.storage_dir / "transcripts" / f"{video_id}.json"
     try:
         transcript = transcribe_audio(
-            audio_path, transcript_path,
-            settings.openai_api_key.get_secret_value(),
-            settings.ffmpeg_path,
+            audio_path,
+            transcript_path,
+            settings.transcription_model,
+            settings.transcription_device,
+            settings.transcription_compute_type,
         )
     except TranscriptionError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return {
         "video_id": video_id,
         "status": "transcribed",
-        "provider": "openai",
+        "provider": transcript["provider"],
         "model": transcript["model"],
         "language": transcript.get("language"),
         "text": transcript["text"],
