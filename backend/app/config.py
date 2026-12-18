@@ -9,7 +9,8 @@ class Settings(BaseSettings):
     environment: str = "development"
     storage_dir: Path = Path("./uploads")
     max_upload_bytes: int = 2 * 1024 * 1024 * 1024
-    allowed_origins: str = "http://localhost:3000"
+    allowed_origins: str = "http://localhost:3000,http://localhost:3001"
+    ffmpeg_path: str = "ffmpeg"
 
     model_config = SettingsConfigDict(
         env_prefix="CLIPFORGE_",

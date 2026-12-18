@@ -5,41 +5,30 @@ FastAPI service foundation for local development.
 ## Requirements
 
 - Python 3.11+
+- FFmpeg installed and available on PATH
 - pip
 
-## Run locally
+## Run locally on Windows
 
 From the repository root:
 
-```bash
-python -m venv backend/.venv
-```
-
-Windows PowerShell:
-
-```powershell
-.\backend\.venv\Scripts\Activate.ps1
-pip install -r backend/requirements.txt
-uvicorn backend.app.main:app --reload --app-dir backend
-```
-
-macOS / Linux:
-
-```bash
-source backend/.venv/bin/activate
-pip install -r backend/requirements.txt
-uvicorn backend.app.main:app --reload --app-dir backend
+```cmd
+backend\.venv\Scripts\activate
+pip install -r backend\requirements.txt
+uvicorn app.main:app --reload --app-dir backend
 ```
 
 API health check: http://localhost:8000/health  
 Interactive API docs: http://localhost:8000/docs
 
-## Upload endpoint
+## Upload and analyze a video
 
-`POST /api/v1/videos/upload` using multipart form data with field name `file`.
+1. Upload using `POST /api/v1/videos/upload` with multipart form field `file`.
+2. Use the returned `id` with `POST /api/v1/videos/{video_id}/analyze`.
+3. The analyze endpoint reads duration, resolution, frame rate, and audio availability, then extracts mono 16 kHz WAV audio under `uploads/audio`.
 
-Supported formats: MP4, MOV, WebM. The default maximum upload size is 2 GiB and can be changed with `CLIPFORGE_MAX_UPLOAD_BYTES`.
+Supported video formats: MP4, MOV, WebM. Default maximum upload size: 2 GiB.
 
-## Important security status
+## Development limitations
 
-This is a development-only local storage endpoint. It does not yet implement user authentication, per-user quotas, malware scanning, cloud object storage, or background processing. Do not expose it publicly until those protections are implemented.
+This local development endpoint does not yet implement user authentication, per-user quotas, malware scanning, cloud object storage, or background job processing. Do not expose it publicly. Audio extraction runs within the API request and is intended for initial local testing, not production-scale workloads.

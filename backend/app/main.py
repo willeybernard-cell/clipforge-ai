@@ -1,12 +1,13 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 import os
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 
 from .config import get_settings
+from .media import analyze_video, extract_audio, MediaProcessingError
 
 settings = get_settings()
 ALLOWED_TYPES = {
@@ -20,12 +21,13 @@ CHUNK_SIZE = 1024 * 1024
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings.storage_dir.mkdir(parents=True, exist_ok=True)
+    (settings.storage_dir / "audio").mkdir(parents=True, exist_ok=True)
     yield
 
 
 app = FastAPI(
     title=settings.app_name,
-    version="0.1.0",
+    version="0.2.0",
     description="API foundation for the ClipForge AI video platform.",
     lifespan=lifespan,
 )
@@ -41,7 +43,7 @@ app.add_middleware(
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "service": "clipforge-api", "version": "0.1.0"}
+    return {"status": "ok", "service": "clipforge-api", "version": "0.2.0"}
 
 
 def valid_video_signature(extension: str, header: bytes) -> bool:
@@ -52,12 +54,27 @@ def valid_video_signature(extension: str, header: bytes) -> bool:
     return False
 
 
+def find_video(video_id: str) -> Path:
+    try:
+        normalized_id = str(UUID(video_id))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid video ID.") from exc
+
+    matches = [
+        path for path in settings.storage_dir.glob(f"{normalized_id}.*")
+        if path.is_file() and path.suffix.lower() in ALLOWED_TYPES
+    ]
+    if not matches:
+        raise HTTPException(status_code=404, detail="Uploaded video was not found.")
+    return matches[0]
+
+
 @app.post("/api/v1/videos/upload", status_code=201)
 async def upload_video(file: UploadFile = File(...)):
     """Store a validated video in local development storage.
 
-    Production uploads will move to signed cloud-storage uploads after
-    authentication, quotas, malware scanning, and job orchestration are added.
+    This endpoint is for local development only. Production needs authentication,
+    per-user quotas, malware scanning, cloud storage, and background job handling.
     """
     filename = Path(file.filename or "").name
     extension = Path(filename).suffix.lower()
@@ -102,10 +119,42 @@ async def upload_video(file: UploadFile = File(...)):
             "filename": filename,
             "size_bytes": total_bytes,
             "status": "uploaded",
-            "message": "Video received. Processing is not enabled yet.",
+            "message": "Video received. You can now request media analysis.",
         }
     except Exception:
         temp_path.unlink(missing_ok=True)
         raise
     finally:
         await file.close()
+
+
+@app.post("/api/v1/videos/{video_id}/analyze")
+async def analyze_uploaded_video(video_id: str):
+    """Inspect an uploaded video and extract mono 16 kHz WAV audio for transcription."""
+    video_path = find_video(video_id)
+    audio_path = settings.storage_dir / "audio" / f"{video_id}.wav"
+
+    try:
+        metadata = analyze_video(video_path, settings.ffmpeg_path)
+        if not metadata["has_audio"]:
+            raise HTTPException(
+                status_code=422,
+                detail="This video has no audio track to transcribe.",
+            )
+        extract_audio(video_path, audio_path, settings.ffmpeg_path)
+    except MediaProcessingError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    return {
+        "video_id": video_id,
+        "status": "audio_extracted",
+        "video": metadata,
+        "audio": {
+            "format": "wav",
+            "sample_rate_hz": 16000,
+            "channels": 1,
+            "ready_for_transcription": True,
+            "storage_name": audio_path.name,
+        },
+        "message": "Video analysis and audio extraction completed. Speech transcription is the next processing stage.",
+    }
