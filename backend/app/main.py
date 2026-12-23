@@ -10,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from .config import get_settings
 from .media import analyze_video, extract_audio, MediaProcessingError
 from .transcription import transcribe_audio, TranscriptionError
+from .moment_detection import detect_moments
 
 settings = get_settings()
 ALLOWED_TYPES = {
@@ -25,6 +26,7 @@ async def lifespan(app: FastAPI):
     settings.storage_dir.mkdir(parents=True, exist_ok=True)
     (settings.storage_dir / "audio").mkdir(parents=True, exist_ok=True)
     (settings.storage_dir / "transcripts").mkdir(parents=True, exist_ok=True)
+    (settings.storage_dir / "moments").mkdir(parents=True, exist_ok=True)
     yield
 
 
@@ -183,3 +185,50 @@ def get_video_transcript(video_id: str):
     if not transcript_path.is_file():
         raise HTTPException(status_code=404, detail="Transcript was not found.")
     return json.loads(transcript_path.read_text(encoding="utf-8"))
+
+
+
+@app.post("/api/v1/videos/{video_id}/detect-moments")
+def detect_video_moments(video_id: str):
+    """Rank candidate clip windows from a previously saved transcript."""
+    try:
+        normalized_id = str(UUID(video_id))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid video ID.") from exc
+
+    transcript_path = settings.storage_dir / "transcripts" / f"{normalized_id}.json"
+    if not transcript_path.is_file():
+        raise HTTPException(
+            status_code=409,
+            detail="Transcript was not found. Run transcription before detecting moments.",
+        )
+
+    try:
+        transcript = json.loads(transcript_path.read_text(encoding="utf-8"))
+        result = detect_moments(transcript, min_duration=60, max_duration=90)
+    except (ValueError, TypeError, KeyError) as exc:
+        raise HTTPException(status_code=422, detail=f"Moment detection failed: {exc}") from exc
+
+    result["video_id"] = normalized_id
+    moments_path = settings.storage_dir / "moments" / f"{normalized_id}.json"
+    moments_path.parent.mkdir(parents=True, exist_ok=True)
+    moments_path.write_text(
+        json.dumps(result, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    result["moments_storage_name"] = moments_path.name
+    return result
+
+
+@app.get("/api/v1/videos/{video_id}/moments")
+def get_video_moments(video_id: str):
+    """Return previously detected candidate moments."""
+    try:
+        normalized_id = str(UUID(video_id))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid video ID.") from exc
+
+    moments_path = settings.storage_dir / "moments" / f"{normalized_id}.json"
+    if not moments_path.is_file():
+        raise HTTPException(status_code=404, detail="Detected moments were not found.")
+    return json.loads(moments_path.read_text(encoding="utf-8"))
