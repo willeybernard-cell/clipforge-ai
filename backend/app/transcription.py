@@ -1,8 +1,13 @@
+
 import json
+import logging
 from functools import lru_cache
 from pathlib import Path
 
 from faster_whisper import WhisperModel
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
 
 
 class TranscriptionError(Exception):
@@ -10,8 +15,12 @@ class TranscriptionError(Exception):
 
 
 @lru_cache(maxsize=2)
-def get_transcription_model(model_size: str, device: str, compute_type: str) -> WhisperModel:
-    """Load each configured model once so repeated requests do not reload it."""
+def get_transcription_model(
+    model_size: str,
+    device: str,
+    compute_type: str
+) -> WhisperModel:
+    """Load each configured model once."""
     try:
         return WhisperModel(
             model_size,
@@ -19,8 +28,9 @@ def get_transcription_model(model_size: str, device: str, compute_type: str) -> 
             compute_type=compute_type,
         )
     except Exception as exc:
+        logger.exception("Whisper model loading failed")
         raise TranscriptionError(
-            "The transcription model could not be loaded. Check the model settings and available memory."
+            f"Model loading failed: {type(exc).__name__}: {exc}"
         ) from exc
 
 
@@ -31,7 +41,8 @@ def transcribe_audio(
     device: str = "cpu",
     compute_type: str = "int8",
 ) -> dict:
-    """Run local Whisper transcription and save word- and segment-level timestamps."""
+    """Run local Whisper transcription and save timestamps."""
+
     if not audio_path.is_file():
         raise TranscriptionError("Extracted audio file was not found.")
 
@@ -49,9 +60,9 @@ def transcribe_audio(
         segments = []
         full_text = []
 
-        # faster-whisper performs inference while this generator is consumed.
         for segment in segments_generator:
             segment_text = (segment.text or "").strip()
+
             if segment_text:
                 full_text.append(segment_text)
 
@@ -70,11 +81,10 @@ def transcribe_audio(
                     "probability": round(float(word.probability), 4),
                 })
 
-    except TranscriptionError:
-        raise
     except Exception as exc:
+        logger.exception("Whisper transcription failed")
         raise TranscriptionError(
-            "Local transcription failed. Check that the audio is valid and the computer has enough memory."
+            f"Transcription failed: {type(exc).__name__}: {exc}"
         ) from exc
 
     transcript = {
@@ -88,6 +98,7 @@ def transcribe_audio(
     }
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
+
     try:
         output_path.write_text(
             json.dumps(transcript, ensure_ascii=False, indent=2),

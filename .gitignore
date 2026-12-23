@@ -16,3 +16,6 @@ uploads/
 .DS_Store
 Thumbs.db
 *.log
+
+backend/.venv-linux/
+backend/.venv312/
