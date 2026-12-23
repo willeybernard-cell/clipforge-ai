@@ -13,38 +13,25 @@ class SemanticAnalysisError(RuntimeError):
     """Raised when the local semantic model cannot return valid analysis."""
 
 
-OUTPUT_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "hook": {"type": "string"},
-        "interesting_moment": {"type": "string"},
-        "payoff": {"type": "string"},
-        "transcript_facts": {"type": "array", "items": {"type": "string"}},
-        "uncertain_information": {"type": "array", "items": {"type": "string"}},
-        "reasonable_interpretations": {"type": "array", "items": {"type": "string"}},
-        "clip_title": {"type": "string"},
-        "confidence": {"type": "integer", "minimum": 0, "maximum": 100},
-    },
-    "required": [
-        "hook",
-        "interesting_moment",
-        "payoff",
-        "transcript_facts",
-        "uncertain_information",
-        "reasonable_interpretations",
-        "clip_title",
-        "confidence",
-    ],
-}
+REQUIRED_FIELDS = (
+    "hook",
+    "interesting_moment",
+    "payoff",
+    "transcript_facts",
+    "uncertain_information",
+    "reasonable_interpretations",
+    "clip_title",
+    "confidence",
+)
 
 
 def analyse_transcript(
     transcript: dict[str, Any],
     base_url: str,
     model: str,
-    timeout_seconds: int = 180,
+    timeout_seconds: int = 240,
 ) -> dict[str, Any]:
-    """Ask Ollama to analyse a transcript and validate its structured response."""
+    """Ask Ollama for concise JSON analysis and validate its response."""
     transcript_text = str(transcript.get("text", "")).strip()
     if not transcript_text:
         transcript_text = " ".join(
@@ -55,18 +42,21 @@ def analyse_transcript(
     if not transcript_text:
         raise ValueError("The saved transcript contains no text to analyse.")
     if len(transcript_text) > 20000:
-        raise ValueError("Transcript is too long for this initial local analysis endpoint (20,000 characters maximum).")
+        raise ValueError(
+            "Transcript is too long for this initial local analysis endpoint "
+            "(20,000 characters maximum)."
+        )
 
     prompt = (
-        "Analyse this video transcript for a short-form clip editor. "
-        "Use only information explicitly supported by the transcript. "
-        "Do not invent names, events, game terminology, visual actions, or achievements. "
-        "Do not treat a speaker's claim as independently verified fact. "
-        "Flag unclear or possibly mis-transcribed words in uncertain_information. "
-        "Keep reasonable_interpretations clearly separate from transcript_facts. "
-        "The hook, interesting_moment, and payoff must quote or faithfully describe the transcript. "
-        "Write a concise, accurate clip_title. Confidence is confidence in the transcript-based "
-        "interpretation, not a prediction of virality. Return every required field.\n\n"
+        "Analyse this transcript for a short-form video editor. Return one JSON "
+        "object with exactly these fields: hook (string), interesting_moment "
+        "(string), payoff (string), transcript_facts (array of strings), "
+        "uncertain_information (array of strings), reasonable_interpretations "
+        "(array of strings), clip_title (string), confidence (integer 0-100). "
+        "Be concise. Use only transcript evidence. Do not invent names, events, "
+        "game terms, visuals, or achievements. Flag unclear/mistranscribed words. "
+        "Separate facts from interpretations. Confidence is interpretation "
+        "confidence, not virality. If uncertain, say so.\n\n"
         f"TRANSCRIPT:\n{transcript_text}"
     )
     payload = {
@@ -74,13 +64,22 @@ def analyse_transcript(
         "messages": [
             {
                 "role": "system",
-                "content": "You are a cautious transcript analyst for ClipForge AI. Follow the user's evidence constraints exactly. /no_think",
+                "content": (
+                    "You are ClipForge's cautious transcript analyst. "
+                    "Return valid JSON only. Do not show reasoning."
+                ),
             },
             {"role": "user", "content": prompt},
         ],
-        "format": OUTPUT_SCHEMA,
+        "format": "json",
         "stream": False,
-        "options": {"temperature": 0, "num_ctx": 2048},
+        "think": False,
+        "keep_alive": "10m",
+        "options": {
+            "temperature": 0,
+            "num_ctx": 1024,
+            "num_predict": 256,
+        },
     }
     request = Request(
         f"{base_url.rstrip('/')}/api/chat",
@@ -99,17 +98,17 @@ def analyse_transcript(
     try:
         result = json.loads(content)
     except (TypeError, json.JSONDecodeError) as exc:
-        raise SemanticAnalysisError("Ollama returned content that was not valid JSON.") from exc
+        raise SemanticAnalysisError(
+            "Ollama returned content that was not valid JSON."
+        ) from exc
 
-    required = OUTPUT_SCHEMA["required"]
-    if not isinstance(result, dict) or any(key not in result for key in required):
-        raise SemanticAnalysisError("Ollama response is missing one or more required fields.")
-    for key in (
-        "hook",
-        "interesting_moment",
-        "payoff",
-        "clip_title",
+    if not isinstance(result, dict) or any(
+        key not in result for key in REQUIRED_FIELDS
     ):
+        raise SemanticAnalysisError(
+            "Ollama response is missing one or more required fields."
+        )
+    for key in ("hook", "interesting_moment", "payoff", "clip_title"):
         if not isinstance(result[key], str):
             raise SemanticAnalysisError(f"Ollama returned an invalid value for {key}.")
     for key in (
@@ -117,11 +116,19 @@ def analyse_transcript(
         "uncertain_information",
         "reasonable_interpretations",
     ):
-        if not isinstance(result[key], list) or not all(isinstance(item, str) for item in result[key]):
+        if not isinstance(result[key], list) or not all(
+            isinstance(item, str) for item in result[key]
+        ):
             raise SemanticAnalysisError(f"Ollama returned an invalid list for {key}.")
     confidence = result["confidence"]
-    if isinstance(confidence, bool) or not isinstance(confidence, int) or not 0 <= confidence <= 100:
-        raise SemanticAnalysisError("Ollama confidence must be an integer from 0 to 100.")
+    if (
+        isinstance(confidence, bool)
+        or not isinstance(confidence, int)
+        or not 0 <= confidence <= 100
+    ):
+        raise SemanticAnalysisError(
+            "Ollama confidence must be an integer from 0 to 100."
+        )
 
     return {
         "engine": "ollama",
