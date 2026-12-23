@@ -11,6 +11,7 @@ from .config import get_settings
 from .media import analyze_video, extract_audio, MediaProcessingError
 from .transcription import transcribe_audio, TranscriptionError
 from .moment_detection import detect_moments
+from .semantic_analysis import analyse_transcript, SemanticAnalysisError
 
 settings = get_settings()
 ALLOWED_TYPES = {
@@ -27,6 +28,7 @@ async def lifespan(app: FastAPI):
     (settings.storage_dir / "audio").mkdir(parents=True, exist_ok=True)
     (settings.storage_dir / "transcripts").mkdir(parents=True, exist_ok=True)
     (settings.storage_dir / "moments").mkdir(parents=True, exist_ok=True)
+    (settings.storage_dir / "semantic_analysis").mkdir(parents=True, exist_ok=True)
     yield
 
 
@@ -185,6 +187,60 @@ def get_video_transcript(video_id: str):
     if not transcript_path.is_file():
         raise HTTPException(status_code=404, detail="Transcript was not found.")
     return json.loads(transcript_path.read_text(encoding="utf-8"))
+
+
+
+@app.post("/api/v1/videos/{video_id}/semantic-analysis")
+def analyse_video_transcript(video_id: str):
+    """Analyse a saved transcript with the locally running Ollama model."""
+    try:
+        normalized_id = str(UUID(video_id))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid video ID.") from exc
+
+    transcript_path = settings.storage_dir / "transcripts" / f"{normalized_id}.json"
+    if not transcript_path.is_file():
+        raise HTTPException(
+            status_code=409,
+            detail="Transcript was not found. Run transcription before semantic analysis.",
+        )
+
+    try:
+        transcript = json.loads(transcript_path.read_text(encoding="utf-8"))
+        result = analyse_transcript(
+            transcript,
+            settings.ollama_base_url,
+            settings.ollama_model,
+            settings.ollama_timeout_seconds,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except SemanticAnalysisError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    result["video_id"] = normalized_id
+    result_path = settings.storage_dir / "semantic_analysis" / f"{normalized_id}.json"
+    result_path.parent.mkdir(parents=True, exist_ok=True)
+    result_path.write_text(
+        json.dumps(result, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    result["storage_name"] = result_path.name
+    return result
+
+
+@app.get("/api/v1/videos/{video_id}/semantic-analysis")
+def get_video_semantic_analysis(video_id: str):
+    """Return the most recently saved semantic analysis for a video."""
+    try:
+        normalized_id = str(UUID(video_id))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid video ID.") from exc
+
+    result_path = settings.storage_dir / "semantic_analysis" / f"{normalized_id}.json"
+    if not result_path.is_file():
+        raise HTTPException(status_code=404, detail="Semantic analysis was not found.")
+    return json.loads(result_path.read_text(encoding="utf-8"))
 
 
 
