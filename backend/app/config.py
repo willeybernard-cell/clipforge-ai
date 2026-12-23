@@ -14,6 +14,9 @@ class Settings(BaseSettings):
     transcription_model: str = "base"
     transcription_device: str = "cpu"
     transcription_compute_type: str = "int8"
+    ollama_base_url: str = "http://127.0.0.1:11434"
+    ollama_model: str = "qwen3:4b"
+    ollama_timeout_seconds: int = 180
 
     model_config = SettingsConfigDict(
         env_prefix="CLIPFORGE_",
